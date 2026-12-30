@@ -1,3 +1,5 @@
+import { limitFrom, type BudgetScope } from "./call-budget.ts";
+
 const SEARCH_URL = "https://places.googleapis.com/v1/places:searchText";
 
 const FIELD_MASK = [
@@ -49,14 +51,27 @@ interface SearchResponse {
   error?: { code?: number; message?: string; status?: string };
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const GOOGLE_TIMEOUT_MS = 20_000;
+
+/** Resolves after `ms`, or at once when the signal aborts. */
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
+  });
 
 export async function searchText(
   query: string,
   apiKey: string,
   language: "ar" | "en",
-  pageToken?: string,
-  signal?: AbortSignal,
+  pageToken: string | undefined,
+  signal: AbortSignal,
 ): Promise<SearchResponse> {
   const body: Record<string, unknown> = { textQuery: query, languageCode: language, pageSize: 20 };
   if (pageToken) body.pageToken = pageToken;
@@ -68,7 +83,7 @@ export async function searchText(
       "X-Goog-FieldMask": FIELD_MASK,
     },
     body: JSON.stringify(body),
-    signal,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(GOOGLE_TIMEOUT_MS)]),
     cache: "no-store",
   });
   return res.json();
@@ -85,7 +100,7 @@ export type ScrapeEvent =
   | { type: "progress"; done: number; total: number; center: string; governorate: string; country: string; calls: number }
   | { type: "row"; row: PlaceRow }
   | { type: "warning"; message: string }
-  | { type: "capped"; calls: number; cap: number }
+  | { type: "capped"; calls: number; cap: number; reason: "run" | BudgetScope }
   | { type: "done"; total: number; calls: number };
 
 function toRow(p: NewPlace, country: string, governorate: string, center: string): PlaceRow {
@@ -111,7 +126,9 @@ export async function* scrapeStream(
   apiKey: string,
   language: "ar" | "en",
   signal: AbortSignal,
-  callCap = Number(process.env.MAX_API_CALLS ?? 8000),
+  /** Counts one Google call; returns the daily limit that refuses it, if any. */
+  takeCall: () => BudgetScope | null,
+  callCap = limitFrom(process.env.MAX_API_CALLS, 200),
 ): AsyncGenerator<ScrapeEvent> {
   const seen = new Set<string>();
   let scanned = 0;
@@ -135,7 +152,13 @@ export async function* scrapeStream(
     while (pages < 3) {
       if (signal.aborted) return;
       if (calls >= callCap) {
-        yield { type: "capped", calls, cap: callCap };
+        yield { type: "capped", calls, cap: callCap, reason: "run" };
+        capped = true;
+        break outer;
+      }
+      const refused = takeCall();
+      if (refused) {
+        yield { type: "capped", calls, cap: calls, reason: refused };
         capped = true;
         break outer;
       }
@@ -157,7 +180,7 @@ export async function* scrapeStream(
       token = res.nextPageToken;
       pages += 1;
       if (!token) break;
-      await sleep(2100);
+      await sleep(2100, signal);
     }
     scanned += 1;
   }

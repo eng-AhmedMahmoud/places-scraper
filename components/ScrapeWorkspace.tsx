@@ -31,6 +31,17 @@ type SseEvent =
   | { type: "capped"; calls: number; cap: number }
   | { type: "done"; total: number; calls: number };
 
+/** `error` values of /api/scrape and /api/export that have their own message. */
+const API_ERRORS = [
+  "unauthorized",
+  "email_unverified",
+  "not_allowed",
+  "daily_limit_user",
+  "daily_limit_global",
+  "already_running",
+  "too_large",
+] as const;
+
 export function ScrapeWorkspace({ locale, countries }: Props) {
   const t = useTranslations();
   const [industry, setIndustry] = useState("");
@@ -77,6 +88,15 @@ export function ScrapeWorkspace({ locale, countries }: Props) {
     setSelectedDivs((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
   };
 
+  const errorText = useCallback(
+    async (res: Response) => {
+      const { error } = (await res.json().catch(() => ({}))) as { error?: string };
+      const known = API_ERRORS.find((e) => e === error);
+      return t(`errors.${known ?? "failed"}`);
+    },
+    [t],
+  );
+
   const startScrape = useCallback(async () => {
     if (!industry.trim() || !countryKey || selectedDivs.length === 0) return;
     setRows([]);
@@ -100,12 +120,11 @@ export function ScrapeWorkspace({ locale, countries }: Props) {
         }),
         signal: ctrl.signal,
       });
-      if (res.status === 401) {
-        setWarnings((w) => [...w, t("errors.unauthorized")]);
-        setRunning(false);
+      if (!res.ok || !res.body) {
+        const message = await errorText(res);
+        setWarnings((w) => [...w, message]);
         return;
       }
-      if (!res.ok || !res.body) throw new Error("Bad response");
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
@@ -143,7 +162,7 @@ export function ScrapeWorkspace({ locale, countries }: Props) {
       setRunning(false);
       abortRef.current = null;
     }
-  }, [industry, countryKey, selectedDivs, searchLang, t]);
+  }, [industry, countryKey, selectedDivs, searchLang, errorText]);
 
   const cancel = () => {
     abortRef.current?.abort();
@@ -155,6 +174,11 @@ export function ScrapeWorkspace({ locale, countries }: Props) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ rows, locale }),
     });
+    if (!res.ok) {
+      const message = await errorText(res);
+      setWarnings((w) => [...w, message]);
+      return;
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -188,6 +212,7 @@ export function ScrapeWorkspace({ locale, countries }: Props) {
           value={industry}
           onChange={(e) => setIndustry(e.target.value)}
           placeholder={t("form.industryPh")}
+          maxLength={80}
           className="field text-lg"
           disabled={running}
         />

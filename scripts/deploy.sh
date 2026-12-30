@@ -126,6 +126,8 @@ ship() {
 
 start() {
   cd "$APP_DIR"
+  # Daily Google call counts, written by the container's node user.
+  install -d -o 1000 -g 1000 -m 700 "$APP_DIR/data"
   docker compose -f docker-compose.prod.yml up -d --force-recreate
   local code="000" title="" i
   for i in $(seq 1 40); do

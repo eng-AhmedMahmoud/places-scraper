@@ -4,7 +4,7 @@
 // If Jenkins is down or busy, run `bash scripts/ci-local.sh` and paste its tail
 // on the PR.
 pipeline {
-  agent { label 'tabib' }
+  agent { label 'jenkins' }
   options {
     timeout(time: 30, unit: 'MINUTES')
     buildDiscarder(logRotator(numToKeepStr: '30'))

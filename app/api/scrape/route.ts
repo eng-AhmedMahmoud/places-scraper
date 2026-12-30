@@ -1,60 +1,52 @@
 import { NextRequest } from "next/server";
-import { stackServerApp } from "@/stack";
+import { badRequest, jsonError, requireAccess } from "@/lib/api-guard";
+import { callBudget, type BudgetScope } from "@/lib/call-budget";
 import { MENA_COUNTRIES, centerListForDivision, divisionLabel } from "@/lib/mena-data";
 import { scrapeStream, type ScrapeTarget } from "@/lib/places";
+import { MAX_SCRAPE_BODY, parseScrape, readJson, type ScrapeRequest } from "@/lib/request-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-interface Body {
-  industry: string;
-  countryKey: string;
-  divisionKeys: string[];
-  language: "ar" | "en";
-}
+// One running scrape per user. In memory: a restart also ends every run.
+const running = new Set<string>();
 
 export async function POST(req: NextRequest) {
-  const user = await stackServerApp.getUser({ tokenStore: req });
-  if (!user) {
-    return new Response(JSON.stringify({ error: "unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
-  }
+  const access = await requireAccess(req);
+  if (access instanceof Response) return access;
+  const { userId } = access;
 
   const apiKey = process.env.GOOGLE_MAPS_API_KEY;
-  if (!apiKey) {
-    return new Response(JSON.stringify({ error: "GOOGLE_MAPS_API_KEY not set" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
-  }
+  if (!apiKey) return jsonError(500, "GOOGLE_MAPS_API_KEY not set");
 
-  const body = (await req.json()) as Body;
-  const { industry, countryKey, divisionKeys, language } = body;
-  if (!industry?.trim() || !countryKey || !divisionKeys?.length) {
-    return new Response(
-      JSON.stringify({ error: "industry, countryKey and divisionKeys required" }),
-      { status: 400, headers: { "Content-Type": "application/json" } },
-    );
+  let input: ScrapeRequest;
+  try {
+    input = parseScrape(await readJson(req, MAX_SCRAPE_BODY));
+  } catch (e) {
+    return badRequest(e);
   }
-
+  const { industry, countryKey, divisionKeys, language } = input;
   const country = MENA_COUNTRIES[countryKey];
-  if (!country) {
-    return new Response(JSON.stringify({ error: "unknown country" }), {
-      status: 400,
-      headers: { "Content-Type": "application/json" },
-    });
+
+  const budget = callBudget();
+  let exhausted: BudgetScope | null;
+  try {
+    exhausted = budget.exhausted(userId);
+  } catch (e) {
+    console.error("call budget unavailable:", e);
+    return jsonError(503, "budget_unavailable");
   }
+  if (exhausted) return jsonError(429, exhausted === "user" ? "daily_limit_user" : "daily_limit_global");
+  // No await between this check and the add, so two requests cannot both pass.
+  if (running.has(userId)) return jsonError(409, "already_running");
+  running.add(userId);
 
   const countryLabel = language === "ar" ? country.countryInAr : country.countryInEn;
   const inWord = language === "ar" ? "في" : "in";
 
   const targets: ScrapeTarget[] = [];
   for (const key of divisionKeys) {
-    const d = country.divisions[key];
-    if (!d) continue;
     const centers = centerListForDivision(countryKey, key, language);
     const divLabel = divisionLabel(countryKey, key, language);
     for (const center of centers) {
@@ -67,22 +59,31 @@ export async function POST(req: NextRequest) {
   }
 
   const encoder = new TextEncoder();
+  const stop = new AbortController();
+  const signal = AbortSignal.any([req.signal, stop.signal]);
   const stream = new ReadableStream({
     async start(controller) {
       const send = (obj: unknown) => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+        if (!signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
       };
       try {
-        for await (const evt of scrapeStream(targets, apiKey, language, req.signal)) {
+        for await (const evt of scrapeStream(targets, apiKey, language, signal, () => budget.take(userId))) {
           send(evt);
         }
       } catch (e) {
-        send({ type: "warning", message: (e as Error).message });
+        if (!signal.aborted) {
+          console.error("scrape stopped:", e);
+          send({ type: "warning", message: "The search stopped because of a server error." });
+        }
       } finally {
-        controller.close();
+        running.delete(userId);
+        // Already closed when the client went away.
+        if (!stop.signal.aborted) controller.close();
       }
     },
-    cancel() {},
+    cancel() {
+      stop.abort();
+    },
   });
 
   return new Response(stream, {

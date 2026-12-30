@@ -1,13 +1,10 @@
 import { NextRequest } from "next/server";
 import * as XLSX from "xlsx";
+import { badRequest, requireAccess } from "@/lib/api-guard";
 import type { PlaceRow } from "@/lib/places";
+import { MAX_EXPORT_BODY, parseExport, readJson } from "@/lib/request-body";
 
 export const runtime = "nodejs";
-
-interface Body {
-  rows: PlaceRow[];
-  locale: "en" | "ar";
-}
 
 const HEADERS_AR: Record<keyof PlaceRow, string> = {
   name: "الاسم",
@@ -42,7 +39,16 @@ const HEADERS_EN: Record<keyof PlaceRow, string> = {
 };
 
 export async function POST(req: NextRequest) {
-  const { rows, locale } = (await req.json()) as Body;
+  const access = await requireAccess(req);
+  if (access instanceof Response) return access;
+
+  let input: ReturnType<typeof parseExport>;
+  try {
+    input = parseExport(await readJson(req, MAX_EXPORT_BODY));
+  } catch (e) {
+    return badRequest(e);
+  }
+  const { rows, locale } = input;
   const headers = locale === "ar" ? HEADERS_AR : HEADERS_EN;
 
   const byGroup = new Map<string, PlaceRow[]>();
@@ -74,8 +80,9 @@ export async function POST(req: NextRequest) {
       return o;
     });
     const ws = XLSX.utils.json_to_sheet(data);
-    const safe = gov.replace(/[\\/*?:[\]]/g, "").slice(0, 30) || "sheet";
-    XLSX.utils.book_append_sheet(wb, ws, safe);
+    // Excel forbids these characters; `true` numbers names that end up equal.
+    const safe = gov.replace(/[\\/*?:[\]']/g, "").slice(0, 28) || "sheet";
+    XLSX.utils.book_append_sheet(wb, ws, safe, true);
   }
 
   const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
