@@ -78,7 +78,14 @@
     "download": "Download Excel"
   },
   "errors": {
-    "unauthorized": "Please sign in to start a scrape."
+    "unauthorized": "Please sign in to start a scrape.",
+    "email_unverified": "Verify your email address first, then try again.",
+    "not_allowed": "Your account does not have access to scraping. Contact Devya to request it.",
+    "daily_limit_user": "You have used today's Google search allowance. Try again tomorrow.",
+    "daily_limit_global": "Today's Google search allowance is used up. Try again tomorrow.",
+    "already_running": "You already have a search running. Wait for it to finish or cancel it.",
+    "too_large": "There are too many results to export at once.",
+    "failed": "The request failed. Try again."
   },
   "footer": {
     "note": "A Devya Solutions product · Data from Google Places · API key stays server-side."

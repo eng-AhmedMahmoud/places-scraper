@@ -5,6 +5,15 @@ and stream every Google Places match into a clean Excel file. Next.js 15 +
 pnpm, next-intl (`/en`, `/ar`), Stack Auth (Hexclave) sign-in guarding
 `/[locale]/app`. Variables: `.env.example`. Local dev: `pnpm dev` (through portless).
 
+## Access and limits
+
+Sign-up is open, but `/api/scrape` and `/api/export` work only for a verified
+email listed in `SCRAPE_ALLOWED_EMAILS` (empty: nobody). Each user runs one
+scrape at a time. Google calls are capped per scrape (`MAX_API_CALLS`) and per
+UTC day (`SCRAPE_DAILY_CALLS_PER_USER`, `SCRAPE_DAILY_CALLS_GLOBAL`); the daily
+counts live in `/home/devya/projects/places-scraper/data` on the VPS, so a
+restart keeps them. If that file cannot be read or written, scraping stops.
+
 ## Hosting
 
 Production runs on the Devya VPS (`72.61.81.59`), not Vercel (the Vercel team
@@ -22,7 +31,7 @@ container (`docker-compose.prod.yml`, no build step) runs it on `127.0.0.1:3195`
   release over SSH, restarts the container, checks the title and the public
   host). `bash scripts/deploy.sh --rollback` puts the previous release back.
 - Runtime config: `/home/devya/projects/places-scraper.env` on the VPS (chmod 600, never
-  committed): `GOOGLE_MAPS_API_KEY`, `MAX_API_CALLS` and the Stack Auth keys. The build reads the `NEXT_PUBLIC_HEXCLAVE_*` values from it
+  committed): `GOOGLE_MAPS_API_KEY`, `MAX_API_CALLS`, the `SCRAPE_*` limits and the Stack Auth keys. The build reads the `NEXT_PUBLIC_HEXCLAVE_*` values from it
   and inlines them, so a change to those needs a redeploy; for the others
   recreate the container:
   `ssh root@72.61.81.59 'cd /home/devya/projects/places-scraper && docker compose -f docker-compose.prod.yml up -d --force-recreate'`.

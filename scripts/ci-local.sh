@@ -15,5 +15,6 @@ bash -n scripts/deploy.sh
 pnpm install --frozen-lockfile
 pnpm run lint
 pnpm run typecheck
+pnpm run test
 pnpm run build
 echo "ci-local: all steps passed"
